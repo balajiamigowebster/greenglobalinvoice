@@ -220,8 +220,8 @@ const InvoiceView = () => {
 
   const hasImages = invoice.products.some((p) => Boolean(p.image));
 
-  // Paginate: 15 line items per A4 page, remaining items continue on next pages
-  const ITEMS_PER_PAGE = 15;
+  // Paginate: 20 line items per A4 page, remaining items continue on next pages
+  const ITEMS_PER_PAGE = 20;
   const indexedItems = invoice.products.map((item, index) => ({ item, index }));
   const pages = [];
   for (let i = 0; i < indexedItems.length; i += ITEMS_PER_PAGE) {
