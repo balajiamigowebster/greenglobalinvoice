@@ -70,13 +70,13 @@ const InvoiceView = () => {
     fetchInvoice();
   }, [id]);
 
-  // Guaranteed single-page PDF generator using html2canvas + jsPDF
+  // Multi-page A4 PDF generator: each rendered .invoice-page becomes one A4 page
   const generateSinglePagePDF = async () => {
-    const element = printRef.current;
-    if (!element) return null;
+    const container = printRef.current;
+    if (!container) return null;
 
     // 1. Wait for images to load
-    const images = element.querySelectorAll("img");
+    const images = container.querySelectorAll("img");
     await Promise.all(
       Array.from(images).map((img) => {
         if (img.complete) return Promise.resolve();
@@ -87,55 +87,50 @@ const InvoiceView = () => {
       })
     );
 
-    // 2. Temporarily fix element width to 900px desktop format for crisp render
-    const originalWidth = element.style.width;
-    const originalMaxWidth = element.style.maxWidth;
-    const originalOverflow = element.style.overflowX;
+    const pages = Array.from(container.querySelectorAll(".invoice-page"));
+    if (pages.length === 0) return null;
 
-    element.style.width = "900px";
-    element.style.maxWidth = "900px";
-    element.style.overflowX = "visible";
-
-    // 3. Capture high-resolution canvas
-    const canvas = await html2canvas(element, {
-      scale: 2,
-      useCORS: true,
-      logging: false,
-      backgroundColor: "#ffffff",
-      windowWidth: 1024,
-    });
-
-    // Restore styling
-    element.style.width = originalWidth;
-    element.style.maxWidth = originalMaxWidth;
-    element.style.overflowX = originalOverflow;
-
-    // 4. Create single-page A4 PDF (210mm x 297mm)
     const pdf = new jsPDF("p", "mm", "a4");
     const pdfWidth = pdf.internal.pageSize.getWidth(); // 210mm
     const pdfHeight = pdf.internal.pageSize.getHeight(); // 297mm
+    const margin = 8;
+    const usableWidth = pdfWidth - margin * 2;
+    const usableHeight = pdfHeight - margin * 2;
 
-    const margin = 8; // 8mm margins
-    const usableWidth = pdfWidth - margin * 2; // 194mm
-    const usableHeight = pdfHeight - margin * 2; // 281mm
+    for (let i = 0; i < pages.length; i++) {
+      const page = pages[i];
 
-    // Proportional dimensions
-    let imgWidth = usableWidth;
-    let imgHeight = (canvas.height * usableWidth) / canvas.width;
+      // Render at fixed desktop width for consistent, crisp output
+      const originalWidth = page.style.width;
+      const originalMaxWidth = page.style.maxWidth;
+      page.style.width = "900px";
+      page.style.maxWidth = "900px";
 
-    // STRICT SINGLE PAGE: If content exceeds usable page height, scale down to fit 1 page
-    if (imgHeight > usableHeight) {
-      const scale = usableHeight / imgHeight;
-      imgHeight = usableHeight;
-      imgWidth = usableWidth * scale;
+      const canvas = await html2canvas(page, {
+        scale: 2,
+        useCORS: true,
+        logging: false,
+        backgroundColor: "#ffffff",
+        windowWidth: 1024,
+      });
+
+      page.style.width = originalWidth;
+      page.style.maxWidth = originalMaxWidth;
+
+      let imgWidth = usableWidth;
+      let imgHeight = (canvas.height * usableWidth) / canvas.width;
+      // Safety: if a page is ever taller than A4, scale it down to fit
+      if (imgHeight > usableHeight) {
+        const scale = usableHeight / imgHeight;
+        imgHeight = usableHeight;
+        imgWidth = usableWidth * scale;
+      }
+      const x = (pdfWidth - imgWidth) / 2;
+
+      if (i > 0) pdf.addPage();
+      const imgData = canvas.toDataURL("image/jpeg", 0.98);
+      pdf.addImage(imgData, "JPEG", x, margin, imgWidth, imgHeight, undefined, "FAST");
     }
-
-    // Center horizontally on page
-    const x = (pdfWidth - imgWidth) / 2;
-    const y = margin;
-
-    const imgData = canvas.toDataURL("image/jpeg", 0.98);
-    pdf.addImage(imgData, "JPEG", x, y, imgWidth, imgHeight, undefined, "FAST");
 
     return pdf;
   };
@@ -225,6 +220,16 @@ const InvoiceView = () => {
 
   const hasImages = invoice.products.some((p) => Boolean(p.image));
 
+  // Paginate: 15 line items per A4 page, remaining items continue on next pages
+  const ITEMS_PER_PAGE = 15;
+  const indexedItems = invoice.products.map((item, index) => ({ item, index }));
+  const pages = [];
+  for (let i = 0; i < indexedItems.length; i += ITEMS_PER_PAGE) {
+    pages.push(indexedItems.slice(i, i + ITEMS_PER_PAGE));
+  }
+  if (pages.length === 0) pages.push([]);
+  const totalPages = pages.length;
+
   return (
     <div className="p-4 max-w-5xl mx-auto">
       {/* Top Action Bar */}
@@ -245,22 +250,35 @@ const InvoiceView = () => {
             disabled={isGenerating}
             className="bg-green-600 text-white px-4 py-2 rounded font-medium hover:bg-green-700 transition disabled:opacity-50"
           >
-            {isGenerating ? "Generating..." : "Download PDF (Single Page)"}
+            {isGenerating ? "Generating..." : "Download PDF"}
           </button>
         </div>
       </div>
 
-      {/* Printable Invoice Container */}
+      {/* Printable Invoice Container: one .invoice-page per A4 sheet */}
+      <div ref={printRef} id="printable-invoice" className="space-y-6">
+      {pages.map((pageItems, pageIdx) => {
+        const isFirst = pageIdx === 0;
+        const isLast = pageIdx === totalPages - 1;
+        return (
       <div
-        ref={printRef}
-        id="printable-invoice"
-        className="print-container bg-white p-6 md:p-8 shadow-sm rounded-lg border border-gray-200"
+        key={pageIdx}
+        className="invoice-page print-container bg-white p-6 md:p-8 shadow-sm rounded-lg border border-gray-200"
         style={{
           fontFamily: "'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
           color: "#1f2937",
         }}
       >
-        {/* --- HEADER SECTION --- */}
+        {!isFirst && (
+          <div className="flex justify-between items-center pb-2 border-b border-gray-200 text-xs text-gray-600">
+            <span className="font-bold text-gray-900">{business.businessName}</span>
+            <span>
+              Invoice <strong>#{invoice.invoiceNumber}</strong> (continued) • {invoice.customerName}
+            </span>
+          </div>
+        )}
+        {/* --- HEADER SECTION (page 1 only) --- */}
+        {isFirst && (
         <div className="flex justify-between items-start pb-4 border-b border-gray-200">
           {/* Company Details (Left) */}
           <div className="max-w-[55%]">
@@ -324,6 +342,7 @@ const InvoiceView = () => {
             </div>
           </div>
         </div>
+        )}
 
         {/* --- PRODUCTS TABLE WITH CGST & SGST FOR EACH LINE ITEM --- */}
         <div className="mt-4">
@@ -345,7 +364,7 @@ const InvoiceView = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200">
-              {invoice.products.map((item, index) => {
+              {pageItems.map(({ item, index }) => {
                 const baseAmount = (Number(item.rate) || 0) * (Number(item.quantity) || 0);
                 const cgstPercent = Number(item.cgst || 0);
                 const sgstPercent = Number(item.sgst || 0);
@@ -409,6 +428,7 @@ const InvoiceView = () => {
                 );
               })}
             </tbody>
+            {isLast && (
             <tfoot className="border-t-2 border-gray-300 font-semibold text-gray-800 bg-gray-50">
               <tr>
                 <td
@@ -430,10 +450,12 @@ const InvoiceView = () => {
                 </td>
               </tr>
             </tfoot>
+            )}
           </table>
         </div>
 
-        {/* --- BOTTOM SECTION: TERMS / BANK DETAILS (LEFT) & SUMMARY (RIGHT) --- */}
+        {/* --- BOTTOM SECTION (last page only) --- */}
+        {isLast && (
         <div className="mt-4 pt-3 border-t border-gray-300 flex flex-row justify-between items-start gap-4">
           {/* Left Column: Terms & Bank Info */}
           <div className="w-[58%] text-[11px] text-gray-700 space-y-3">
@@ -548,6 +570,15 @@ const InvoiceView = () => {
             </div>
           </div>
         </div>
+        )}
+
+        {/* Page number footer */}
+        <div className="mt-3 pt-1.5 border-t border-gray-100 text-right text-[10px] text-gray-500">
+          Page {pageIdx + 1} of {totalPages}
+        </div>
+      </div>
+        );
+      })}
       </div>
     </div>
   );
